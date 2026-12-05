@@ -43,6 +43,7 @@ _COMPONENT_ADDR_DOMAIN_TAG = b"com.tari.ootle.engine.v0.ComponentAddress"
 _COMPONENT_ADDR_DOMAIN_SEP = (
     struct.pack("<Q", len(_COMPONENT_ADDR_DOMAIN_TAG)) + _COMPONENT_ADDR_DOMAIN_TAG
 )
+_OWNER_PK_LEN = 32
 # ``ACCOUNT_TEMPLATE_ADDRESS`` is ``[0u8; 32]``; ``Hash32``'s derived Borsh
 # impl writes a fixed array as 32 raw bytes with no length prefix.
 _ACCOUNT_TEMPLATE_ADDRESS = bytes(32)
@@ -122,6 +123,9 @@ class Address:
         indexer's substate API and the engine's component instructions want
         this ``component_<hex64>`` form — *not* the bech32m string.
         """
+        if len(self.owner_pk) != _OWNER_PK_LEN:
+            msg = f"Address.owner_pk must be {_OWNER_PK_LEN} bytes, got {len(self.owner_pk)}"
+            raise ValueError(msg)
         h = hashlib.blake2b(digest_size=32)
         h.update(_COMPONENT_ADDR_DOMAIN_SEP)
         h.update(_ACCOUNT_TEMPLATE_ADDRESS)

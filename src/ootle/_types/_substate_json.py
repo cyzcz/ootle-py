@@ -51,17 +51,47 @@ def parse_substate_value(payload: dict[str, Any]) -> SubstateValue:
     return UnknownSubstateValue(discriminator=variant, raw=dict(payload))
 
 
+_U64_MAX = (1 << 64) - 1
+_U128_MAX = (1 << 128) - 1
+_LE_DIGIT_PAIR = 2
+
+
 def parse_amount(value: Any) -> Amount:
-    """Parse a Tari ``Amount`` — a decimal JSON string, or a bare integer."""
+    """Parse a Tari ``Amount`` — a decimal JSON string, integer, or 2-digit u64 LE array."""
     if isinstance(value, bool):
         msg = "Amount must be a string or integer, got bool"
         raise TypeError(msg)
     if isinstance(value, int):
-        return Amount(value)
+        return _check_u128_amount(value)
     if isinstance(value, str):
-        return Amount(int(value))
-    msg = f"Amount must be a string or integer, got {type(value).__name__}"
+        raw = value[1:] if value.startswith("+") else value
+        if not raw or not raw.isascii() or not raw.isdigit():
+            msg = f"Amount string must be unsigned ASCII digits, got {value!r}"
+            raise ValueError(msg)
+        return _check_u128_amount(int(raw))
+    if isinstance(value, list) and len(cast("list[Any]", value)) == _LE_DIGIT_PAIR:
+        lo_raw, hi_raw = cast("list[Any]", value)
+        lo, hi = _check_u64_digit(lo_raw), _check_u64_digit(hi_raw)
+        return Amount(lo | (hi << 64))
+    msg = f"Amount must be a string or integer, got {type(cast('object', value)).__name__}"
     raise TypeError(msg)
+
+
+def _check_u128_amount(n: int) -> Amount:
+    if n < 0 or n > _U128_MAX:
+        msg = f"Amount out of unsigned 128-bit range: {n}"
+        raise ValueError(msg)
+    return Amount(n)
+
+
+def _check_u64_digit(digit: Any) -> int:
+    if isinstance(digit, bool) or not isinstance(digit, int):
+        msg = f"Amount digit must be an integer, got {type(digit).__name__}"
+        raise TypeError(msg)
+    if digit < 0 or digit > _U64_MAX:
+        msg = f"Amount digit out of u64 range: {digit}"
+        raise ValueError(msg)
+    return digit
 
 
 def _parse_component(body: dict[str, Any]) -> ComponentSubstateValue:

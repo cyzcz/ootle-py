@@ -95,13 +95,13 @@ class IComponent(BuilderBase):
         """Charge ``amount`` from the signer's account as transaction fees."""
         signer = self.default_signer_address
         account = signer.to_component_address()
+        self._builder.pay_fee_from_component(account, amount)
         self._want_list.add(
             WantInput.VaultForResource(
                 component=account, resource=ResourceAddress(TARI_TOKEN), required=True
             )
         )
         self._want_list.add(WantInput.SpecificSubstate(id=SubstateId(opaque=str(account))))
-        self._builder.pay_fee_from_component(account, amount)
         return self
 
     def put_last_instruction_output_on_workspace(self, label: str) -> Self:

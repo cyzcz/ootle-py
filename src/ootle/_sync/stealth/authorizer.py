@@ -1,13 +1,7 @@
 """``WalletStealthAuthorizer`` — ``Signer``-shaped stealth adapter.
 
-Mirrors TS ``WalletStealthAuthorizer`` and the Rust ``StealthTransfer::
-prepare`` signing surface (``crates/wallet/ootle-rs/src/stealth/builder.rs``).
-
-The builder emits an incomplete :class:`StealthTransferInstruction`;
-:meth:`prepare` fetches the stealth-input UTXOs, signs the balance proof
-and patches the instruction in place. :meth:`create_authorizations` then
-signs each spent input with its one-time key (``_authorizer_sign``);
-fold those in and the default signer seals.
+Mirrors TS ``WalletStealthAuthorizer`` and Rust ``StealthTransfer::prepare``
+(``crates/wallet/ootle-rs/src/stealth/builder.rs``).
 """
 
 from __future__ import annotations
@@ -20,7 +14,10 @@ from ootle._sync.stealth._authorizer_helpers import (
     fetch_stealth_input_bodies,
     patch_stealth_statement,
 )
-from ootle._sync.stealth._authorizer_sign import create_stealth_authorizations
+from ootle._sync.stealth._authorizer_sign import (
+    create_stealth_authorizations,
+    resolve_default_signer,
+)
 from ootle._sync.stealth._builder_helpers import collect_input_signers
 from ootle._sync.stealth._spec import StealthTransferSpec
 from ootle._sync.stealth._view_secret import resolve_view_secret
@@ -47,15 +44,17 @@ _ZERO_MASK = b"\x00" * 32
 class WalletStealthAuthorizer:
     """``Signer``-shaped authorizer for a stealth transfer.
 
-    Construct with the originating :class:`OotleWallet` and the
-    :class:`StealthTransferSpec` emitted by
-    :meth:`StealthTransfer.prepare`. Call :meth:`prepare` once
-    against the live client to hydrate the balance proof, then
-    register the authorizer on the wallet (or pass it as the seal
-    signer) so :meth:`add_signature` / :meth:`seal` fire at seal time.
+    Call :meth:`prepare` against the live client to hydrate the balance
+    proof, then fold :meth:`create_authorizations` and seal via the wallet.
     """
 
-    __slots__ = ("_must_sign_with_account_key", "_spec", "_view_secret", "_wallet")
+    __slots__ = (
+        "_must_sign_with_account_key",
+        "_signers_snapshot",
+        "_spec",
+        "_view_secret",
+        "_wallet",
+    )
 
     def __init__(
         self,
@@ -66,6 +65,7 @@ class WalletStealthAuthorizer:
         view_secret: bytes | None = None,
     ) -> None:
         self._wallet = wallet
+        self._signers_snapshot = dict(wallet.signers)
         self._spec = spec
         self._must_sign_with_account_key = must_sign_with_account_key
         self._view_secret = resolve_view_secret(spec, view_secret)
@@ -78,13 +78,7 @@ class WalletStealthAuthorizer:
         *,
         view_secret: bytes | None = None,
     ) -> Self:
-        """Build an authorizer from the spec; stealth transfers must sign with the account key.
-
-        ``view_secret`` is the recipient's 32-byte view-only secret that
-        decrypts the input masks of any stealth inputs in ``spec``. It is
-        **required** when the spec carries stealth inputs and unused for a
-        revealed-only transfer — never silently treated as a zero key.
-        """
+        """Build an authorizer from ``spec``; ``view_secret`` decrypts stealth inputs."""
         return cls(wallet, spec, must_sign_with_account_key=True, view_secret=view_secret)
 
     @property
@@ -159,15 +153,17 @@ class WalletStealthAuthorizer:
     ) -> tuple[TransactionAuthorization, ...]:
         """Sign each spent stealth input with its one-time spend key.
 
-        Mirrors Rust ``WalletStealthAuthorizer::create_authorizations``.
         Call after :meth:`prepare` and fold the result into the request you
-        seal (empty with no stealth inputs). ``external_authorizers`` are
-        the keys of any other authorizations folded in: each signature
-        commits to the full set.
+        seal; ``external_authorizers`` lists other authorization keys folded in.
         """
         crypto = cast("StealthSpendCrypto", self._stealth_crypto(client))
         return create_stealth_authorizations(
-            self._wallet, self._spec, crypto, external_authorizers=external_authorizers
+            self._wallet,
+            self._spec,
+            crypto,
+            external_authorizers=external_authorizers,
+            fallback_signers=self._signers_snapshot,
+            self_ref=self,
         )
 
     def add_signature(
@@ -188,8 +184,7 @@ class WalletStealthAuthorizer:
         return self._default_signer().seal(tx_json, crypto=crypto)
 
     def _default_signer(self) -> Signer:
-        addr = self._wallet.default_address
-        return self._wallet.signers[addr]
+        return resolve_default_signer(self._wallet, self._signers_snapshot, self)
 
     def _stealth_crypto(self, client: OotleClient) -> SyncStealthCryptoProvider:
         """Resolve the client's stealth provider, defaulting to the WASM bridge."""

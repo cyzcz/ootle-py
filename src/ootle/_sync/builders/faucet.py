@@ -25,6 +25,7 @@ from ootle._types.address import ResourceAddress
 from ootle._types.instructions import InstructionArgWorkspace, WorkspaceOffsetId
 from ootle._types.substate import SubstateId, SubstateRequirement
 from ootle._types.want_input import WantInput
+from ootle.errors import InvalidArgumentError
 
 if TYPE_CHECKING:
     from ootle._sync.client import OotleClient
@@ -53,6 +54,9 @@ class IFaucet(BuilderBase):
         Mirrors Rust ``IFaucet::take_faucet_funds``. The dispensed amount is
         fixed by the on-chain faucet template.
         """
+        if self._account_workspace_label is not None:
+            msg = "take_funds() may only be called once per faucet builder"
+            raise InvalidArgumentError(msg)
         signer = self.default_signer_address
         recipient_account = signer.to_component_address()
         account_label = self._next_label()
@@ -108,13 +112,13 @@ class IFaucet(BuilderBase):
         if label is None:
             signer = self.default_signer_address
             account = signer.to_component_address()
+            self._builder.pay_fee_from_component(account, amount)
             self._want_list.add(
                 WantInput.VaultForResource(
                     component=account, resource=ResourceAddress(TARI_TOKEN), required=True
                 )
             )
             self._want_list.add(WantInput.SpecificSubstate(id=SubstateId(opaque=str(account))))
-            self._builder.pay_fee_from_component(account, amount)
             return self
         self._builder.pay_fee_from_workspace_component(label, amount)
         return self

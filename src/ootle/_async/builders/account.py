@@ -42,13 +42,13 @@ class IAsyncAccount(BuilderBase):
         """
         signer = self.default_signer_address
         account = signer.to_component_address()
+        self._builder.pay_fee_from_component(account, amount)
         self._want_list.add(
             WantInput.VaultForResource(
                 component=account, resource=ResourceAddress(TARI_TOKEN), required=True
             )
         )
         self._want_list.add(WantInput.SpecificSubstate(id=SubstateId(opaque=str(account))))
-        self._builder.pay_fee_from_component(account, amount)
         return self
 
     def public_transfer(
@@ -62,10 +62,17 @@ class IAsyncAccount(BuilderBase):
         Mirrors Rust ``IAccount::public_transfer``.
 
         Raises:
-            InvalidArgumentError: ``amount`` is not positive.
+            InvalidArgumentError: ``amount`` is not a positive integer, or
+                ``to.network`` does not match the client's network.
         """
-        if int(amount) <= 0:
-            msg = f"transfer amount must be positive, got {int(amount)}"
+        if isinstance(amount, bool) or int(amount) <= 0:
+            msg = f"transfer amount must be a positive integer, got {amount!r}"
+            raise InvalidArgumentError(msg)
+        if to.network != self._client.network:
+            msg = (
+                f"recipient address network {to.network.name} does not match "
+                f"client network {self._client.network.name}"
+            )
             raise InvalidArgumentError(msg)
         signer = self.default_signer_address
         from_account = signer.to_component_address()
@@ -102,5 +109,8 @@ class IAsyncAccount(BuilderBase):
         from ootle._types.template import TemplateBlob as _TemplateBlob  # noqa: PLC0415
 
         blob = template_blob.blob if isinstance(template_blob, _TemplateBlob) else template_blob
+        if not blob:
+            msg = "template blob must not be empty"
+            raise InvalidArgumentError(msg)
         self._builder.publish_template(blob)
         return self

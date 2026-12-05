@@ -140,23 +140,30 @@ def patch_stealth_statement(
     if not isinstance(body, dict):
         msg = "unsigned transaction JSON must be an object"
         raise InvalidArgumentError(msg)
-    instructions = cast("dict[str, Any]", body).get("instructions")
+    tx = cast("dict[str, Any]", body)
+    instructions = tx.get("instructions")
     if not isinstance(instructions, list):
         msg = "unsigned transaction has no instructions list"
         raise InvalidArgumentError(msg)
-    found = False
-    for ins in cast("list[Any]", instructions):
-        if not isinstance(ins, dict):
-            continue
-        st = cast("dict[str, Any]", ins).get("StealthTransfer")
-        if isinstance(st, dict):
-            cast("dict[str, Any]", st)["statement"] = new_statement.to_json()
-            found = True
-            break
-    if not found:
+    fee_instructions = tx.get("fee_instructions", [])
+    if not isinstance(fee_instructions, list):
+        msg = "unsigned transaction fee_instructions must be a list"
+        raise InvalidArgumentError(msg)
+    targets: list[dict[str, Any]] = []
+    for block in (cast("list[Any]", instructions), cast("list[Any]", fee_instructions)):
+        for ins in block:
+            if isinstance(ins, dict):
+                st = cast("dict[str, Any]", ins).get("StealthTransfer")
+                if isinstance(st, dict):
+                    targets.append(cast("dict[str, Any]", st))
+    if not targets:
         msg = "no StealthTransfer instruction found in unsigned transaction"
         raise InvalidArgumentError(msg)
-    return json.dumps(body)
+    if len(targets) > 1:
+        msg = "multiple StealthTransfer instructions found in unsigned transaction"
+        raise InvalidArgumentError(msg)
+    targets[0]["statement"] = new_statement.to_json()
+    return json.dumps(tx)
 
 
 def build_signature_requirements(

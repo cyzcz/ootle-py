@@ -82,6 +82,7 @@ def apply_take_funds_stealth(
     if revealed_amount <= 0:
         msg = "take_funds_stealth requires the statement's revealed_amount to be positive"
         raise InvalidArgumentError(msg)
+    _validate_faucet_statement(statement, pay_fees_from_revealed=pay_fees_from_revealed)
     _add_stealth_input_wants(want_list, statement)
     account_wid = builder._resolve_workspace(account_label)  # pyright: ignore[reportPrivateUsage]  # internal access
 
@@ -105,6 +106,27 @@ def apply_take_funds_stealth(
     )
     if pay_fees_from_revealed:
         _route_fees_through_revealed(builder, fee_bucket_label)
+
+
+def _validate_faucet_statement(
+    statement: StealthTransferStatement, *, pay_fees_from_revealed: bool
+) -> None:
+    has_stealth = bool(statement.inputs_statement.inputs or statement.outputs_statement.outputs)
+    if has_stealth and statement.balance_proof is None:
+        msg = "take_funds_stealth requires a balance_proof when stealth inputs/outputs are present"
+        raise InvalidArgumentError(msg)
+    if not has_stealth:
+        if statement.balance_proof is not None:
+            msg = "revealed-only statement must not carry a balance_proof"
+            raise InvalidArgumentError(msg)
+        if statement.inputs_statement.revealed_amount != (
+            statement.outputs_statement.revealed_output_amount
+        ):
+            msg = "revealed-only statement is unbalanced"
+            raise InvalidArgumentError(msg)
+    if pay_fees_from_revealed and statement.outputs_statement.revealed_output_amount <= 0:
+        msg = "pay_fees_from_revealed=True requires a positive revealed output on statement"
+        raise InvalidArgumentError(msg)
 
 
 def _add_stealth_input_wants(

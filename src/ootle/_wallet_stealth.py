@@ -12,17 +12,15 @@ stealth :class:`~ootle._crypto._stealth_provider.StealthCryptoProvider`
 - :func:`generate_outputs_statement` drives the public faucet stealth path
   (``IAsyncFaucet.take_funds_stealth``). It produces the output half via the
   provider's bulletproof + viewable-balance-proof pipeline, derives the
-  matching revealed input (Σ stealth outputs + revealed output), and — since
-  the faucet has no stealth inputs — signs the ``inputs == outputs`` balance
-  proof inline with a zero input mask. This mirrors Rust
-  ``StealthTransfer::prepare``, which returns a *complete* statement (with
-  proof) before it is handed to ``IFaucet::into_stealth_transfer``.
+  matching revealed input (Σ stealth outputs + revealed output), signs the
+  ``inputs == outputs`` balance proof when stealth outputs are present, and
+  validates the resulting envelope via ``validate_transfer``.
 """
 
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 from ootle._crypto import ensure_stealth_capable
 from ootle._stealth_balance_proof import sign_balance_proof
@@ -32,6 +30,7 @@ from ootle._types.stealth import (
     StealthInputsStatement,
     StealthTransferStatement,
 )
+from ootle.errors import InvalidArgumentError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -40,7 +39,9 @@ if TYPE_CHECKING:
     from ootle._types.stealth import DecryptedData, EncryptedData, Output
 
 
-_ZERO_INPUT_MASK = Mask(b"\x00" * 32)
+_KEY_LEN: Final[int] = 32
+_ZERO_BYTES: Final[bytes] = b"\x00" * _KEY_LEN
+_ZERO_INPUT_MASK = Mask(_ZERO_BYTES)
 
 
 def decrypt_input_data(
@@ -52,16 +53,20 @@ def decrypt_input_data(
     view_secret: bytes,
     skip_memo: bool = False,
 ) -> DecryptedData:
-    """Decrypt the AEAD payload of a stealth UTXO this wallet owns.
-
-    The body shape mirrors the ``unblind_output`` payload — a JSON dict
-    carrying the encrypted blob, the commitment, and the sender's public
-    nonce. The nonce is required: the provider derives the AEAD key from
-    the Diffie-Hellman of ``view_secret`` and ``sender_public_nonce``, so
-    omitting it makes the UTXO body unparseable. Surface a typed
-    :class:`DecryptedData` to callers.
-    """
+    """Decrypt the AEAD payload of a stealth UTXO this wallet owns."""
     stealth = _require(crypto)
+    if len(commitment) != _KEY_LEN:
+        msg = f"commitment must be {_KEY_LEN} bytes, got {len(commitment)}"
+        raise InvalidArgumentError(msg)
+    if encrypted_input.is_empty:
+        msg = "encrypted_input must not be empty"
+        raise InvalidArgumentError(msg)
+    if len(sender_public_nonce) != _KEY_LEN:
+        msg = f"sender_public_nonce must be {_KEY_LEN} bytes, got {len(sender_public_nonce)}"
+        raise InvalidArgumentError(msg)
+    if len(view_secret) != _KEY_LEN or view_secret == _ZERO_BYTES:
+        msg = f"view_secret must be a non-zero {_KEY_LEN}-byte scalar"
+        raise InvalidArgumentError(msg)
     body = json.dumps(
         {
             "commitment": commitment.hex(),
@@ -84,24 +89,20 @@ def generate_outputs_statement(
     revealed: int,
     receiver: bytes | None,
 ) -> StealthTransferStatement:
-    """Produce a complete :class:`StealthTransferStatement` for the faucet path.
-
-    ``revealed`` is the revealed *output* amount (Rust's
-    ``revealed_output_amount``) — typically the fee paid back through the
-    revealed-output bucket, taken by ``receiver`` (a key that signs the carrying
-    transaction). The revealed *input* is derived as the sum of the
-    stealth output amounts plus that revealed output, so the transfer balances
-    by construction. When there are stealth outputs the ``inputs == outputs``
-    balance proof is signed inline (faucet claims carry no stealth inputs, so
-    the input mask is the zero scalar) and the envelope is validated.
-    """
+    """Produce a complete :class:`StealthTransferStatement` for the faucet path."""
     stealth = _require(crypto)
+    if isinstance(revealed, bool):
+        msg = "generate_outputs_statement: revealed must be an int, not bool"
+        raise TypeError(msg)
     if revealed < 0:
         msg = f"generate_outputs_statement: revealed must not be negative, got {revealed}"
         raise ValueError(msg)
     if revealed == 0 and not specs:
         msg = "generate_outputs_statement: need at least one output or a positive revealed amount"
         raise ValueError(msg)
+    if len({o.resource_address for o in specs}) > 1:
+        msg = "generate_outputs_statement: all outputs must share one resource_address"
+        raise InvalidArgumentError(msg)
     revealed_output = None
     if revealed > 0:
         if receiver is None:
@@ -125,8 +126,7 @@ def generate_outputs_statement(
         outputs_statement=result.statement,
         balance_proof=balance_proof,
     )
-    if balance_proof is not None:
-        stealth.validate_transfer(statement)
+    stealth.validate_transfer(statement)
     return statement
 
 

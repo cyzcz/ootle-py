@@ -7,7 +7,7 @@ layer wrap with :class:`IndexerClientError`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from ootle._types._encoded import EncodedKind, decode_encoded_object
 from ootle._types._json_helpers import (
@@ -110,6 +110,26 @@ def parse_sse_event(sse_topic: str, sse_id: str, payload: dict[str, Any]) -> Tra
     )
 
 
+def _require_non_negative_int(payload: dict[str, Any], key: str) -> int:
+    val = require_int(payload, key)
+    if val < 0:
+        msg = f"field {key!r} must be non-negative, got {val}"
+        raise ValueError(msg)
+    return val
+
+
+def _parse_log_entry(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        obj = cast("dict[str, Any]", entry)
+        msg_raw = obj.get("message")
+        level_raw = obj.get("level")
+        if isinstance(msg_raw, str) and (level_raw is None or isinstance(level_raw, str)):
+            return f"{level_raw.lower()}: {msg_raw}" if level_raw else msg_raw
+    return as_str(entry)
+
+
 def parse_receipt(payload: dict[str, Any]) -> TransactionReceipt:
     """Parse a ``TransactionReceipt`` envelope."""
     fee = require_dict(payload, "fee_receipt")
@@ -117,15 +137,15 @@ def parse_receipt(payload: dict[str, Any]) -> TransactionReceipt:
     events_raw = optional_list(payload, "events") or []
     logs_raw = optional_list(payload, "logs") or []
     return TransactionReceipt(
-        epoch=require_int(payload, "epoch"),
+        epoch=_require_non_negative_int(payload, "epoch"),
         fee_receipt=FeeReceipt(
-            total_fee_payment=Amount(require_int(fee, "total_fee_payment")),
-            total_fees_paid=Amount(require_int(fee, "total_fees_paid")),
-            total_fee_overcharge=Amount(require_int(fee, "total_fee_overcharge")),
-            cost_breakdown={k: require_int(breakdown, k) for k in breakdown},
+            total_fee_payment=Amount(_require_non_negative_int(fee, "total_fee_payment")),
+            total_fees_paid=Amount(_require_non_negative_int(fee, "total_fees_paid")),
+            total_fee_overcharge=Amount(_require_non_negative_int(fee, "total_fee_overcharge")),
+            cost_breakdown={k: _require_non_negative_int(breakdown, k) for k in breakdown},
         ),
         events=tuple(parse_event(as_dict(e)) for e in events_raw),
-        logs=tuple(as_str(line) for line in logs_raw),
+        logs=tuple(_parse_log_entry(line) for line in logs_raw),
         diff_summary=parse_diff_summary(optional_dict(payload, "diff_summary") or {}),
     )
 
@@ -137,7 +157,10 @@ def parse_diff_summary(payload: dict[str, Any]) -> DiffSummary:
     return DiffSummary(
         upped=tuple(_parse_up_substate(as_dict(u)) for u in upped_raw),
         downed=tuple(
-            DownSubstate(SubstateId(require_str(d, "substate_id")), require_int(d, "version"))
+            DownSubstate(
+                SubstateId(require_str(d, "substate_id")),
+                _require_non_negative_int(d, "version"),
+            )
             for d in map(as_dict, downed_raw)
         ),
     )
@@ -146,6 +169,6 @@ def parse_diff_summary(payload: dict[str, Any]) -> DiffSummary:
 def _parse_up_substate(payload: dict[str, Any]) -> UpSubstate:
     return UpSubstate(
         substate_id=SubstateId(opaque=require_str(payload, "substate_id")),
-        version=require_int(payload, "version"),
+        version=_require_non_negative_int(payload, "version"),
         value_hash=require_str(payload, "value_hash"),
     )
