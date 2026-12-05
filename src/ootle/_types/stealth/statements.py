@@ -3,82 +3,49 @@
 Mirrors the upstream wire shapes in
 ``crates/template_lib_types/src/stealth/statement.rs``:
 
-- :class:`StealthInput` — a single 32-byte Pedersen commitment naming
-  a UTXO to spend.
-- :class:`StealthInputsStatement` — the set of stealth inputs plus the
-  revealed-input amount.
-- :class:`StealthOutputsStatement` — the output side of a transfer; its
-  revealed half is a :class:`RevealedOutput` (amount + receiver key).
-- :class:`StealthTransferStatement` — full transfer envelope (inputs +
-  outputs + optional balance proof).
-
-UTXO bodies and the crypto-proof carriers live in adjacent modules,
-re-exported via :mod:`ootle._types.stealth`.
+- :class:`StealthInput` — a 32-byte Pedersen commitment plus ``SpendWitness``.
+- :class:`StealthInputsStatement` — stealth inputs plus revealed-input amount.
+- :class:`StealthOutputsStatement` — stealth outputs plus optional :class:`RevealedOutput`.
+- :class:`StealthTransferStatement` — full transfer envelope (inputs, outputs,
+  optional balance proof, and optional ``covenant_claims``).
 """
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
-from typing import Any, Final, Self
+from typing import Any, Self, override
 
 from ootle._types.stealth._json import (
     bytes_to_hex,
-    hex_field,
+    dumps_stable,
     hex_to_bytes,
     optional_dict,
     require_amount,
     require_dict,
     require_list,
+    validate_u128,
 )
 from ootle._types.stealth._proofs import BalanceProofSignature
 from ootle._types.stealth._revealed import RevealedOutput
 from ootle._types.stealth._unspent import StealthUnspentOutput
-
-_PEDERSEN_COMMITMENT_LEN: Final[int] = 32
-
-
-@dataclass(frozen=True, slots=True)
-class StealthInput:
-    """A reference to a stealth UTXO to be spent.
-
-    Mirrors ``template_lib::types::stealth::StealthInput`` — a 32-byte
-    Pedersen commitment, always spent by the key path (``"witness": "KeyPath"``).
-    """
-
-    commitment: bytes
-
-    def __post_init__(self) -> None:
-        if len(self.commitment) != _PEDERSEN_COMMITMENT_LEN:
-            msg = (
-                f"StealthInput.commitment must be {_PEDERSEN_COMMITMENT_LEN} bytes, "
-                f"got {len(self.commitment)}"
-            )
-            raise ValueError(msg)
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Self:
-        return cls(commitment=hex_field(data, "commitment", length=_PEDERSEN_COMMITMENT_LEN))
-
-    def to_json(self) -> dict[str, Any]:
-        return {"commitment": bytes_to_hex(self.commitment), "witness": "KeyPath"}
+from ootle._types.stealth._witness import (
+    StealthInput,
+    as_element_dict,
+    normalize_claims_tuple,
+    parse_covenant_claims,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class StealthInputsStatement:
-    """Input half of a stealth transfer.
-
-    Rust's ``new`` constructor asserts ``revealed_amount`` is
-    non-negative and at least one input *or* a non-zero revealed amount
-    is provided. We enforce the same here.
-    """
+    """Input half of a stealth transfer."""
 
     inputs: tuple[StealthInput, ...]
     revealed_amount: int
 
     def __post_init__(self) -> None:
-        if self.revealed_amount < 0:
-            msg = f"revealed_amount must be non-negative, got {self.revealed_amount}"
-            raise ValueError(msg)
+        validate_u128(self.revealed_amount, "revealed_amount")
         if not self.inputs and self.revealed_amount == 0:
             msg = "at least one input or a non-zero revealed amount must be provided"
             raise ValueError(msg)
@@ -90,7 +57,10 @@ class StealthInputsStatement:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
-        inputs = tuple(StealthInput.from_json(d) for d in require_list(data, "inputs"))
+        inputs = tuple(
+            StealthInput.from_json(as_element_dict(d, "inputs"))
+            for d in require_list(data, "inputs")
+        )
         return cls(inputs=inputs, revealed_amount=require_amount(data, "revealed_amount"))
 
     def to_json(self) -> dict[str, Any]:
@@ -102,12 +72,7 @@ class StealthInputsStatement:
 
 @dataclass(frozen=True, slots=True)
 class StealthOutputsStatement:
-    """Output half of a stealth transfer.
-
-    ``revealed_output`` is ``None`` when nothing is revealed — upstream
-    rejects a zero amount, so ``None`` is the only "no revealed output"
-    encoding. ``agg_range_proof`` is empty in revealed-only transfers.
-    """
+    """Output half of a stealth transfer."""
 
     outputs: tuple[StealthUnspentOutput, ...]
     revealed_output: RevealedOutput | None
@@ -127,7 +92,10 @@ class StealthOutputsStatement:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
-        outputs = tuple(StealthUnspentOutput.from_json(d) for d in require_list(data, "outputs"))
+        outputs = tuple(
+            StealthUnspentOutput.from_json(as_element_dict(d, "outputs"))
+            for d in require_list(data, "outputs")
+        )
         proof_raw = data.get("agg_range_proof")
         if proof_raw is None:
             proof = b""
@@ -149,24 +117,38 @@ class StealthOutputsStatement:
     def to_json(self) -> dict[str, Any]:
         return {
             "outputs": [o.to_json() for o in self.outputs],
-            "revealed_output": None
-            if self.revealed_output is None
-            else self.revealed_output.to_json(),
+            "revealed_output": (
+                None if self.revealed_output is None else self.revealed_output.to_json()
+            ),
             "agg_range_proof": bytes_to_hex(self.agg_range_proof),
         }
 
 
 @dataclass(frozen=True, slots=True)
 class StealthTransferStatement:
-    """Full stealth-transfer envelope.
-
-    ``balance_proof`` is ``None`` iff the transfer is revealed-only. The client
-    never spends covenant-locked inputs, so ``covenant_claims`` is always empty.
-    """
+    """Full stealth-transfer envelope."""
 
     inputs_statement: StealthInputsStatement
     outputs_statement: StealthOutputsStatement
     balance_proof: BalanceProofSignature | None = None
+    covenant_claims: tuple[dict[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.covenant_claims:
+            object.__setattr__(
+                self, "covenant_claims", normalize_claims_tuple(self.covenant_claims)
+            )
+
+    @override
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.inputs_statement,
+                self.outputs_statement,
+                self.balance_proof,
+                dumps_stable(self.covenant_claims),
+            )
+        )
 
     @classmethod
     def revealed_only(cls, input_amount: int, output_amount: int, receiver: bytes) -> Self:
@@ -188,6 +170,7 @@ class StealthTransferStatement:
                 require_dict(data, "outputs_statement")
             ),
             balance_proof=None if bp is None else BalanceProofSignature.from_json(bp),
+            covenant_claims=parse_covenant_claims(data),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -195,5 +178,13 @@ class StealthTransferStatement:
             "inputs_statement": self.inputs_statement.to_json(),
             "outputs_statement": self.outputs_statement.to_json(),
             "balance_proof": None if self.balance_proof is None else self.balance_proof.to_json(),
-            "covenant_claims": [],
+            "covenant_claims": [copy.deepcopy(c) for c in self.covenant_claims],
         }
+
+
+__all__ = [
+    "StealthInput",
+    "StealthInputsStatement",
+    "StealthOutputsStatement",
+    "StealthTransferStatement",
+]

@@ -6,9 +6,9 @@ Carries:
   ``to_json_bytes`` helper on a stealth type goes through this so the
   engine hashes the same bytes the Rust serde encoder would.
 - ``hex_to_bytes`` / ``bytes_to_hex`` — Rust's ``serde_helpers::fixed_hex``
-  emits lower-case hex with no ``0x`` prefix.
-- ``require_*`` / ``optional_*`` extractors specialised to the stealth
-  payload shapes (hex strings of fixed length, lists of objects).
+  emits lower-case hex with no ``0x`` prefix or whitespace.
+- ``require_*`` / ``optional_*`` / ``validate_*`` extractors specialised to
+  the stealth payload shapes.
 
 Keep this module free of imports from sibling stealth modules — they
 all depend on it.
@@ -17,16 +17,19 @@ all depend on it.
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Any, Final, cast
+
+U64_MAX: Final[int] = (1 << 64) - 1
+U128_MAX: Final[int] = (1 << 128) - 1
 
 
 def hex_to_bytes(s: str) -> bytes:
-    """Decode a lower-case hex string to ``bytes``.
-
-    Mirrors ``serde_helpers::fixed_hex``: no ``0x`` prefix, even length.
-    """
-    if s.startswith("0x"):
+    """Decode a hex string to ``bytes`` without ``0x`` prefix or whitespace."""
+    if s.startswith(("0x", "0X")):
         msg = "hex string must not include a '0x' prefix"
+        raise ValueError(msg)
+    if any(ch.isspace() for ch in s):
+        msg = "hex string must not contain whitespace"
         raise ValueError(msg)
     return bytes.fromhex(s)
 
@@ -58,6 +61,61 @@ def optional_hex_field(
     return hex_field(payload, key, length=length)
 
 
+def _obj(value: object) -> object:
+    return value
+
+
+def validate_u64(value: int, field: str) -> None:
+    """Assert ``value`` is a non-bool integer in ``[0, 2^64 - 1]``."""
+    raw = _obj(value)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        msg = f"{field} must be an int, got {type(raw).__name__}"
+        raise TypeError(msg)
+    if raw < 0:
+        msg = f"{field} must be non-negative, got {raw}"
+        raise ValueError(msg)
+    if raw > U64_MAX:
+        msg = f"{field} overflows u64, got {raw}"
+        raise ValueError(msg)
+
+
+def validate_u128(value: int, field: str, *, positive: bool = False) -> None:
+    """Assert ``value`` is a non-bool integer in ``[0, 2^128 - 1]`` (or ``>= 1``)."""
+    raw = _obj(value)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        msg = f"{field} must be an int, got {type(raw).__name__}"
+        raise TypeError(msg)
+    if positive and raw <= 0:
+        msg = f"{field} must be positive, got {raw}"
+        raise ValueError(msg)
+    if raw < 0:
+        msg = f"{field} must be non-negative, got {raw}"
+        raise ValueError(msg)
+    if raw > U128_MAX:
+        msg = f"{field} overflows u128, got {raw}"
+        raise ValueError(msg)
+
+
+def _parse_int_or_str(payload: dict[str, Any], key: str, label: str) -> int:
+    value = payload[key]
+    if isinstance(value, bool):
+        msg = f"field {key!r} must be an integer {label}, got bool"
+        raise TypeError(msg)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        if not value or value.strip() != value:
+            msg = f"field {key!r} must be an integer {label}, got {value!r}"
+            raise TypeError(msg)
+        try:
+            return int(value, 10)
+        except ValueError as exc:
+            msg = f"field {key!r} must be an integer {label}, got {value!r}"
+            raise TypeError(msg) from exc
+    msg = f"field {key!r} must be an int or stringified int, got {type(value).__name__}"
+    raise TypeError(msg)
+
+
 def require_int(payload: dict[str, Any], key: str) -> int:
     """Return ``payload[key]`` as a Python ``int`` (rejecting ``bool``)."""
     value = payload[key]
@@ -67,27 +125,18 @@ def require_int(payload: dict[str, Any], key: str) -> int:
     return value
 
 
-def require_amount(payload: dict[str, Any], key: str) -> int:
-    """Return an ``Amount``-typed field as ``int``, accepting int or str.
+def require_u64(payload: dict[str, Any], key: str) -> int:
+    """Return a ``u64`` field as ``int``, accepting ``int`` or stringified decimal."""
+    parsed = _parse_int_or_str(payload, key, "u64")
+    validate_u64(parsed, f"field {key!r}")
+    return parsed
 
-    Tari serialises ``Amount`` as a JSON *string* (JS BigInt safety) — the
-    WASM blob does this — while the Python ``to_json`` emits a plain int.
-    Accept both; reject ``bool`` and non-numeric strings.
-    """
-    value = payload[key]
-    if isinstance(value, bool):
-        msg = f"field {key!r} must be an integer amount, got bool"
-        raise TypeError(msg)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError as exc:
-            msg = f"field {key!r} must be an integer amount, got {value!r}"
-            raise TypeError(msg) from exc
-    msg = f"field {key!r} must be an int or stringified int, got {type(value).__name__}"
-    raise TypeError(msg)
+
+def require_amount(payload: dict[str, Any], key: str) -> int:
+    """Return an ``Amount`` (``u128``) field as ``int``, accepting ``int`` or ``str``."""
+    parsed = _parse_int_or_str(payload, key, "amount")
+    validate_u128(parsed, f"field {key!r}")
+    return parsed
 
 
 def optional_int(payload: dict[str, Any], key: str) -> int | None:
@@ -123,13 +172,5 @@ def optional_dict(payload: dict[str, Any], key: str) -> dict[str, Any] | None:
 
 
 def dumps_stable(value: Any) -> bytes:
-    """Return a byte-stable JSON encoding of ``value``.
-
-    Pins compact separators and sorted keys so the resulting bytes are
-    identical across runs and processes. The crypto layer hashes these
-    payloads — any drift in formatting changes the hash.
-
-    Returns UTF-8 bytes (the wire encoding); callers that need a string
-    can ``.decode("utf-8")``.
-    """
+    """Return a byte-stable JSON encoding of ``value``."""
     return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")

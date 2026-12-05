@@ -8,16 +8,15 @@ the sugar for a workspace reference.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from ootle._types.amount import Amount
 from ootle.errors import InvalidArgumentError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from ootle._types.address import (
         ComponentAddress,
         ResourceAddress,
@@ -28,11 +27,11 @@ LiteralValue = int | str | bytes | bool | Amount
 
 
 class Arg:
-    """Namespace for the three argument variants.
+    """Namespace for the argument variants.
 
     The members are nested frozen-slots dataclasses; deconstruct via
     ``match`` on instances of :class:`Arg.Literal`, :class:`Arg.NamedArg`,
-    or :class:`Arg.Address`.
+    :class:`Arg.Address`, or :class:`Arg.Metadata`.
     """
 
     @dataclass(frozen=True, slots=True)
@@ -63,53 +62,60 @@ class Arg:
 
         entries: Mapping[str, str]
 
+        def __post_init__(self) -> None:
+            raw_entries = _obj(self.entries)
+            if not isinstance(raw_entries, Mapping):
+                msg = f"Metadata entries must be a mapping, got {type(raw_entries).__name__}"
+                raise InvalidArgumentError(msg)
+            copied: dict[str, str] = {}
+            for k, v in self.entries.items():
+                rk, rv = _obj(k), _obj(v)
+                if not isinstance(rk, str) or not isinstance(rv, str):
+                    msg = (
+                        "Metadata keys and values must be str, got "
+                        f"({type(rk).__name__}: {type(rv).__name__})"
+                    )
+                    raise InvalidArgumentError(msg)
+                copied[rk] = rv
+            object.__setattr__(self, "entries", MappingProxyType(copied))
+
+        @override
+        def __hash__(self) -> int:
+            return hash(frozenset(self.entries.items()))
+
 
 ArgVariant = Arg.Literal | Arg.NamedArg | Arg.Address | Arg.Metadata
 
 
+def _obj(value: object) -> object:
+    return value
+
+
 def args(*items: Any) -> list[ArgVariant]:
-    """Lift a mix of loose Python values into a list of :class:`Arg`.
-
-    Lifting rules (per ``08-templates.md``):
-
-    ============================ ========================
-    Python type                  Lifted to
-    ============================ ========================
-    ``int`` (incl. :class:`Amount`) ``Arg.Literal``
-    ``str``                      ``Arg.Literal``
-    ``bytes``                    ``Arg.Literal``
-    ``bool``                     ``Arg.Literal``
-    ``ComponentAddress`` etc.    ``Arg.Address``
-    ``Arg.*`` instance           passthrough
-    everything else              ``InvalidArgumentError``
-    ============================ ========================
-
-    Note: address types are :class:`typing.NewType` aliases over ``str``
-    and therefore indistinguishable at runtime. The lifter treats every
-    ``str`` as ``Arg.Literal``; callers wanting an ``Arg.Address`` use
-    ``Arg.Address(addr)`` directly.
-    """
+    """Lift a mix of loose Python values into a list of :class:`Arg`."""
     return [_lift_one(item) for item in items]
 
 
 def workspace(label: str) -> ArgVariant:
     """Sugar for :class:`Arg.NamedArg` references."""
-    return Arg.NamedArg(label=label)
+    raw_label = _obj(label)
+    if not isinstance(raw_label, str):
+        msg = f"workspace label must be a str, got {type(raw_label).__name__}"
+        raise InvalidArgumentError(msg)
+    return Arg.NamedArg(label=raw_label)
 
 
 def metadata(entries: Mapping[str, str] | None = None, /, **kwargs: str) -> ArgVariant:
-    """Build an :class:`Arg.Metadata` literal from a mapping or kwargs.
-
-    Pass keys either positionally as a mapping or as keyword arguments::
-
-        metadata(provider_name="Acme", website="acme.example")
-        metadata({"provider_name": "Acme"})
-    """
+    """Build an :class:`Arg.Metadata` literal from a mapping or kwargs."""
     merged: dict[str, str] = {}
     if entries is not None:
+        raw_entries = _obj(entries)
+        if not isinstance(raw_entries, Mapping):
+            msg = f"metadata entries must be a mapping, got {type(raw_entries).__name__}"
+            raise InvalidArgumentError(msg)
         merged.update(entries)
     merged.update(kwargs)
-    return Arg.Metadata(entries=MappingProxyType(merged))
+    return Arg.Metadata(entries=merged)
 
 
 def _lift_one(value: Any) -> ArgVariant:

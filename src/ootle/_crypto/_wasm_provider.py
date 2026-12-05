@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ootle.errors import CryptoBridgeError
+
 from ._bridge import Bridge, _abi, load_default_bridge
 from ._provider import ParsedAddress
 from ._wasm_results import (
@@ -113,10 +115,11 @@ class WasmCryptoProvider(WasmStealthMethodsMixin):
     def hash_unsigned_transaction(
         self, unsigned_json: str, seal_pk: bytes, authorizers: Sequence[bytes]
     ) -> bytes:
+        packed_authorizers = _pack_authorizers(authorizers, context="hash_unsigned_transaction")
         with self._bridge.lock:
             jp, jl = _abi.alloc_str(self._bridge, unsigned_json)
             pp, pl = _abi.alloc_bytes(self._bridge, seal_pk)
-            ap, al = _abi.alloc_bytes(self._bridge, b"".join(authorizers))
+            ap, al = _abi.alloc_bytes(self._bridge, packed_authorizers)
             ret = self._bridge.exports["hashUnsignedTransaction"](
                 self._bridge.store, jp, jl, pp, pl, ap, al
             )
@@ -125,11 +128,12 @@ class WasmCryptoProvider(WasmStealthMethodsMixin):
     def add_transaction_signer(
         self, tx_json: str, signer_sk: bytes, seal_pk: bytes, authorizers: Sequence[bytes]
     ) -> str:
+        packed_authorizers = _pack_authorizers(authorizers, context="add_transaction_signer")
         with self._bridge.lock:
             jp, jl = _abi.alloc_str(self._bridge, tx_json)
             sp, sl = _abi.alloc_bytes(self._bridge, signer_sk)
             pp, pl = _abi.alloc_bytes(self._bridge, seal_pk)
-            ap, al = _abi.alloc_bytes(self._bridge, b"".join(authorizers))
+            ap, al = _abi.alloc_bytes(self._bridge, packed_authorizers)
             ret = self._bridge.exports["addTransactionSigner"](
                 self._bridge.store, jp, jl, sp, sl, pp, pl, ap, al
             )
@@ -147,3 +151,27 @@ class WasmCryptoProvider(WasmStealthMethodsMixin):
             jp, jl = _abi.alloc_str(self._bridge, transaction_json)
             ret = self._bridge.exports["borEncodeTransaction"](self._bridge.store, jp, jl)
             return take_str_result(self._bridge, ret, context="bor_encode_transaction")
+
+
+_AUTHORIZER_PK_LEN = 32
+
+
+def _obj(value: object) -> object:
+    return value
+
+
+def _pack_authorizers(authorizers: Sequence[bytes], *, context: str) -> bytes:
+    """Validate each authorizer public key is 32 bytes before flat concatenation."""
+    raw_seq = _obj(authorizers)
+    if isinstance(raw_seq, bytes | bytearray | str):
+        msg = "authorizers must be a sequence of 32-byte public keys"
+        raise CryptoBridgeError(msg, context=context)
+    chunks: list[bytes] = []
+    for idx, pk in enumerate(authorizers):
+        raw_pk = _obj(pk)
+        if not isinstance(raw_pk, bytes) or len(raw_pk) != _AUTHORIZER_PK_LEN:
+            got = len(raw_pk) if isinstance(raw_pk, bytes) else type(raw_pk).__name__
+            msg = f"authorizer[{idx}] must be {_AUTHORIZER_PK_LEN} bytes, got {got}"
+            raise CryptoBridgeError(msg, context=context)
+        chunks.append(raw_pk)
+    return b"".join(chunks)

@@ -17,6 +17,20 @@ _PEDERSEN_COMMITMENT_LEN: Final[int] = 32
 _SCALAR_LEN: Final[int] = 32
 
 
+def _require_bytes_len(value: bytes, expected: int, field: str) -> None:
+    raw = _obj(value)
+    if not isinstance(raw, bytes):
+        msg = f"{field} must be bytes, got {type(raw).__name__}"
+        raise TypeError(msg)
+    if len(raw) != expected:
+        msg = f"{field} must be {expected} bytes, got {len(raw)}"
+        raise ValueError(msg)
+
+
+def _obj(value: object) -> object:
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class BalanceProofSignature:
     """Schnorr signature: ``(public_nonce, signature)`` — 64 bytes total.
@@ -28,15 +42,8 @@ class BalanceProofSignature:
     signature: bytes
 
     def __post_init__(self) -> None:
-        if len(self.public_nonce) != _RISTRETTO_PUBLIC_KEY_LEN:
-            msg = (
-                f"public_nonce must be {_RISTRETTO_PUBLIC_KEY_LEN} bytes, "
-                f"got {len(self.public_nonce)}"
-            )
-            raise ValueError(msg)
-        if len(self.signature) != _SCALAR_LEN:
-            msg = f"signature must be {_SCALAR_LEN} bytes, got {len(self.signature)}"
-            raise ValueError(msg)
+        _require_bytes_len(self.public_nonce, _RISTRETTO_PUBLIC_KEY_LEN, "public_nonce")
+        _require_bytes_len(self.signature, _SCALAR_LEN, "signature")
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -67,6 +74,18 @@ class ViewableBalanceProof:
     s_v: bytes
     s_m: bytes
     s_r: bytes
+
+    def __post_init__(self) -> None:
+        _require_bytes_len(self.elgamal_encrypted, _RISTRETTO_PUBLIC_KEY_LEN, "elgamal_encrypted")
+        _require_bytes_len(
+            self.elgamal_public_nonce, _RISTRETTO_PUBLIC_KEY_LEN, "elgamal_public_nonce"
+        )
+        _require_bytes_len(self.c_prime, _PEDERSEN_COMMITMENT_LEN, "c_prime")
+        _require_bytes_len(self.e_prime, _RISTRETTO_PUBLIC_KEY_LEN, "e_prime")
+        _require_bytes_len(self.r_prime, _RISTRETTO_PUBLIC_KEY_LEN, "r_prime")
+        _require_bytes_len(self.s_v, _SCALAR_LEN, "s_v")
+        _require_bytes_len(self.s_m, _SCALAR_LEN, "s_m")
+        _require_bytes_len(self.s_r, _SCALAR_LEN, "s_r")
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:

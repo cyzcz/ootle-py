@@ -11,21 +11,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Self
 
-from ootle._types.stealth._json import bytes_to_hex
+from ootle._types.stealth._json import bytes_to_hex, hex_to_bytes
 
-# Ristretto public keys are 32-byte canonical encodings. The engine's
-# ``RistrettoPublicKeyBytes`` type pins this length.
 ONE_TIME_PUBLIC_KEY_LENGTH: Final[int] = 32
 
 
 @dataclass(frozen=True, slots=True)
 class OneTimePublicKey:
-    """A 32-byte Ristretto public key used as a stealth spending key.
-
-    The bytes are the canonical Ristretto encoding (``ristretto255``
-    compressed form). The crypto provider derives these via DH from the
-    recipient's view key.
-    """
+    """A 32-byte Ristretto public key used as a stealth spending key."""
 
     raw: bytes
 
@@ -43,8 +36,7 @@ class OneTimePublicKey:
         if not isinstance(data, str):
             msg = f"OneTimePublicKey must be a hex string, got {type(data).__name__}"
             raise TypeError(msg)
-        decoded = bytes.fromhex(data)
-        return cls(raw=decoded)
+        return cls(raw=hex_to_bytes(data))
 
     def to_json(self) -> str:
         """Encode as lower-case hex (Rust ``serde`` shape)."""

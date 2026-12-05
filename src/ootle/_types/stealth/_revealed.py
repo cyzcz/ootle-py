@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
-from ootle._types.stealth._json import bytes_to_hex, hex_field, require_amount
+from ootle._types.stealth._json import bytes_to_hex, hex_field, require_amount, validate_u128
 
 _RISTRETTO_PUBLIC_KEY_LEN: Final[int] = 32
 
@@ -25,9 +25,7 @@ class RevealedOutput:
     receiver: bytes
 
     def __post_init__(self) -> None:
-        if self.amount <= 0:
-            msg = f"RevealedOutput.amount must be positive, got {self.amount}"
-            raise ValueError(msg)
+        validate_u128(self.amount, "RevealedOutput.amount", positive=True)
         if len(self.receiver) != _RISTRETTO_PUBLIC_KEY_LEN:
             msg = (
                 f"RevealedOutput.receiver must be {_RISTRETTO_PUBLIC_KEY_LEN} bytes, "

@@ -21,10 +21,11 @@ from typing import Any, Final, Self
 from ootle._types.stealth._json import (
     bytes_to_hex,
     hex_field,
-    hex_to_bytes,
     optional_dict,
     require_dict,
     require_int,
+    require_u64,
+    validate_u64,
 )
 from ootle._types.stealth._proofs import ViewableBalanceProof
 from ootle._types.stealth.encrypted_data import EncryptedData
@@ -54,9 +55,7 @@ class UnspentOutput:
                 f"got {len(self.sender_public_nonce)}"
             )
             raise ValueError(msg)
-        if self.minimum_value_promise < 0:
-            msg = "minimum_value_promise must be non-negative"
-            raise ValueError(msg)
+        validate_u64(self.minimum_value_promise, "minimum_value_promise")
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -70,8 +69,8 @@ class UnspentOutput:
             sender_public_nonce=hex_field(
                 data, "sender_public_nonce", length=_RISTRETTO_PUBLIC_KEY_LEN
             ),
-            encrypted_data=EncryptedData(raw=hex_to_bytes(encrypted)),
-            minimum_value_promise=require_int(data, "minimum_value_promise"),
+            encrypted_data=EncryptedData.from_json(encrypted),
+            minimum_value_promise=require_u64(data, "minimum_value_promise"),
             viewable_balance_proof=None if vbp is None else ViewableBalanceProof.from_json(vbp),
         )
 
@@ -98,6 +97,9 @@ class StealthUnspentOutput:
     tag: int
 
     def __post_init__(self) -> None:
+        if isinstance(self.tag, bool):
+            msg = "tag must be an int, got bool"
+            raise TypeError(msg)
         if self.tag < 0 or self.tag > _U32_MAX:
             msg = f"tag must fit in a u32, got {self.tag}"
             raise ValueError(msg)

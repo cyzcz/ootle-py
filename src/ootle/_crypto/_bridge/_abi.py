@@ -33,7 +33,11 @@ def alloc_bytes(bridge: Bridge, data: bytes) -> tuple[int, int]:
     """``passArray8ToWasm0`` — copy ``data`` into a fresh WASM allocation."""
     length = len(data)
     ptr = _as_int(bridge.exports["__wbindgen_malloc"](bridge.store, length, 1))
-    write_bytes(bridge, data, ptr)
+    try:
+        write_bytes(bridge, data, ptr)
+    except BaseException:
+        free(bridge, ptr, length)
+        raise
     return ptr, length
 
 
@@ -61,15 +65,14 @@ def take_owned_bytes(bridge: Bridge, ptr: int, length: int) -> bytes:
 
     Mirrors the JS ``v1 = getArrayU8FromWasm0(...).slice(); free(...)`` pattern.
     """
-    out = read_bytes(bridge, ptr, length)
-    free(bridge, ptr, length)
-    return out
+    try:
+        return read_bytes(bridge, ptr, length)
+    finally:
+        free(bridge, ptr, length)
 
 
 def take_owned_str(bridge: Bridge, ptr: int, length: int) -> str:
-    out = read_str(bridge, ptr, length)
-    free(bridge, ptr, length)
-    return out
+    return take_owned_bytes(bridge, ptr, length).decode("utf-8")
 
 
 def add_externref(bridge: Bridge, obj: Any) -> int:
@@ -83,8 +86,10 @@ def add_externref(bridge: Bridge, obj: Any) -> int:
 def take_externref(bridge: Bridge, idx: int) -> Any:
     """Read and deallocate the externref at ``idx``."""
     table = _as_table(bridge.exports["__wbindgen_externrefs"])
-    value = table.get(bridge.store, idx)
-    bridge.exports["__externref_table_dealloc"](bridge.store, idx)
+    try:
+        value = table.get(bridge.store, idx)
+    finally:
+        bridge.exports["__externref_table_dealloc"](bridge.store, idx)
     if isinstance(value, wasmtime.Val):
         return value.value
     return value

@@ -21,24 +21,34 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
-from ootle._types.stealth._json import hex_field, optional_dict, require_int
+from ootle._types.stealth._json import (
+    bytes_to_hex,
+    hex_field,
+    optional_dict,
+    require_u64,
+    validate_u64,
+)
 from ootle._types.stealth.encrypted_data import EncryptedData
 
 _RISTRETTO_PUBLIC_KEY_LEN: Final[int] = 32
 
 
+def _check_pk_bytes(value: bytes, field: str) -> None:
+    if len(value) != _RISTRETTO_PUBLIC_KEY_LEN:
+        msg = f"{field} must be {_RISTRETTO_PUBLIC_KEY_LEN} bytes, got {len(value)}"
+        raise ValueError(msg)
+
+
 @dataclass(frozen=True, slots=True)
 class ElgamalVerifiableBalance:
-    """On-chain ElGamal viewable-balance ciphertext (``ElgamalVerifiableBalanceBytes``).
-
-    Only the ``encrypted`` + ``public_nonce`` ciphertext is persisted; the
-    decryption is ``V = encrypted - view_secret * public_nonce`` plus a
-    brute-force lookup. The proof-of-correctness fields of the send-side
-    :class:`ViewableBalanceProof` are not stored.
-    """
+    """On-chain ElGamal viewable-balance ciphertext (``ElgamalVerifiableBalanceBytes``)."""
 
     encrypted: bytes
     public_nonce: bytes
+
+    def __post_init__(self) -> None:
+        _check_pk_bytes(self.encrypted, "encrypted")
+        _check_pk_bytes(self.public_nonce, "public_nonce")
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -46,6 +56,12 @@ class ElgamalVerifiableBalance:
             encrypted=hex_field(data, "encrypted", length=_RISTRETTO_PUBLIC_KEY_LEN),
             public_nonce=hex_field(data, "public_nonce", length=_RISTRETTO_PUBLIC_KEY_LEN),
         )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "encrypted": bytes_to_hex(self.encrypted),
+            "public_nonce": bytes_to_hex(self.public_nonce),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +77,10 @@ class StealthOutputBody:
     minimum_value_promise: int
     viewable_balance: ElgamalVerifiableBalance | None = None
 
+    def __post_init__(self) -> None:
+        _check_pk_bytes(self.public_nonce, "public_nonce")
+        validate_u64(self.minimum_value_promise, "minimum_value_promise")
+
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
         encrypted = data.get("encrypted_data")
@@ -71,6 +91,16 @@ class StealthOutputBody:
         return cls(
             public_nonce=hex_field(data, "public_nonce", length=_RISTRETTO_PUBLIC_KEY_LEN),
             encrypted_data=EncryptedData.from_json(encrypted),
-            minimum_value_promise=require_int(data, "minimum_value_promise"),
+            minimum_value_promise=require_u64(data, "minimum_value_promise"),
             viewable_balance=None if vb is None else ElgamalVerifiableBalance.from_json(vb),
         )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "public_nonce": bytes_to_hex(self.public_nonce),
+            "encrypted_data": self.encrypted_data.to_json(),
+            "minimum_value_promise": self.minimum_value_promise,
+            "viewable_balance": (
+                None if self.viewable_balance is None else self.viewable_balance.to_json()
+            ),
+        }

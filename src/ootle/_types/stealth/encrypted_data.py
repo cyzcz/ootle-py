@@ -17,7 +17,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
-from ootle._types.stealth._json import bytes_to_hex, hex_field, optional_hex_field, require_int
+from ootle._types.stealth._json import (
+    bytes_to_hex,
+    hex_field,
+    hex_to_bytes,
+    optional_hex_field,
+    require_u64,
+    validate_u64,
+)
 
 # Mirrors ``EncryptedData`` constants in
 # crates/template_lib_types/src/encrypted_data.rs:
@@ -34,12 +41,7 @@ MAX_ENCRYPTED_DATA_SIZE: Final[int] = ENCRYPTED_DATA_SIZE_WITHOUT_MEMO + MAX_MEM
 
 @dataclass(frozen=True, slots=True)
 class EncryptedData:
-    """Opaque AEAD-encrypted ``(mask, value, memo)`` blob.
-
-    The byte layout — ``[tag || nonce || ciphertext]`` — is owned by the
-    engine. We expose only the raw bytes here; the crypto provider ships
-    them in and out as hex.
-    """
+    """Opaque AEAD-encrypted ``(mask, value, memo)`` blob."""
 
     raw: bytes
 
@@ -68,7 +70,7 @@ class EncryptedData:
         if not isinstance(data, str):
             msg = f"EncryptedData payload must be a hex string, got {type(data).__name__}"
             raise TypeError(msg)
-        return cls(raw=bytes.fromhex(data))
+        return cls(raw=hex_to_bytes(data))
 
     def to_json(self) -> str:
         """Encode the blob as lower-case hex (Rust ``serde`` shape)."""
@@ -77,12 +79,7 @@ class EncryptedData:
 
 @dataclass(frozen=True, slots=True)
 class DecryptedData:
-    """Wallet-side cleartext of an ``EncryptedData`` carrier.
-
-    Mirrors the ``decrypt_input_data`` reply shape:
-    ``{mask: hex, value: int, memo: hex | null}``. ``mask`` is a
-    32-byte Ristretto scalar; ``value`` is the µTari amount.
-    """
+    """Wallet-side cleartext of an ``EncryptedData`` carrier."""
 
     mask: bytes
     value: int
@@ -92,16 +89,14 @@ class DecryptedData:
         if len(self.mask) != SIZE_MASK:
             msg = f"DecryptedData.mask must be exactly {SIZE_MASK} bytes, got {len(self.mask)}"
             raise ValueError(msg)
-        if self.value < 0:
-            msg = f"DecryptedData.value must be non-negative, got {self.value}"
-            raise ValueError(msg)
+        validate_u64(self.value, "DecryptedData.value")
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
         """Parse the ``decrypt_input_data`` response shape."""
         return cls(
             mask=hex_field(data, "mask", length=SIZE_MASK),
-            value=require_int(data, "value"),
+            value=require_u64(data, "value"),
             memo=optional_hex_field(data, "memo"),
         )
 

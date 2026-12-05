@@ -39,8 +39,10 @@ OBJECT_KEY_LEN = 32
 
 _SENTINEL_KEY = "@cbor"
 _SENTINEL_BYTES = "bytes"
+_SENTINEL_INT = "int"
 _SENTINEL_MAP = "map"
 _SENTINEL_TAG = "tag"
+_JSON_NUMBER_SENTINEL = "$serde_json::private::Number"
 _TAG_ENTRY_PAIR = 2  # an ``entries`` element is a ``[key, value]`` pair
 
 
@@ -63,20 +65,41 @@ class BinaryTag(IntEnum):
     UTXO = 141
 
 
+def _is_tag_int(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
 def _bytes_payload(node: Any) -> bytes | None:
     """Return the bytes of a ``{"@cbor": "bytes", "hex": …}`` node, else ``None``."""
     if not isinstance(node, dict):
         return None
     obj = cast("dict[str, Any]", node)
-    if obj.get(_SENTINEL_KEY) != _SENTINEL_BYTES:
+    if set(obj) != {_SENTINEL_KEY, "hex"} or obj.get(_SENTINEL_KEY) != _SENTINEL_BYTES:
         return None
     raw = obj.get("hex")
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or len(raw) % 2 != 0:
         return None
     try:
-        return bytes.fromhex(raw)
+        decoded = bytes.fromhex(raw)
     except ValueError:
         return None
+    return decoded if len(decoded) * 2 == len(raw) else None
+
+
+def _is_cbor_sentinel(node: dict[str, Any]) -> str | None:
+    """Return the ``tari_bor::value_serde`` sentinel kind, or ``None`` for a plain map."""
+    if set(node) == {_JSON_NUMBER_SENTINEL} and isinstance(node[_JSON_NUMBER_SENTINEL], str):
+        return _JSON_NUMBER_SENTINEL
+    kind = node.get(_SENTINEL_KEY)
+    if kind == _SENTINEL_BYTES and set(node) == {_SENTINEL_KEY, "hex"}:
+        return _SENTINEL_BYTES if isinstance(node["hex"], str) else None
+    if kind == _SENTINEL_INT and set(node) == {_SENTINEL_KEY, "value"}:
+        return _SENTINEL_INT if isinstance(node["value"], str) else None
+    if kind == _SENTINEL_MAP and set(node) == {_SENTINEL_KEY, "entries"}:
+        return _SENTINEL_MAP if isinstance(node["entries"], list) else None
+    if kind == _SENTINEL_TAG and set(node) == {_SENTINEL_KEY, "tag", "value"}:
+        return _SENTINEL_TAG if _is_tag_int(node["tag"]) else None
+    return None
 
 
 def iter_tagged_bytes(value: Any, tag: BinaryTag | int) -> Iterator[bytes]:
@@ -87,11 +110,14 @@ def iter_tagged_bytes(value: Any, tag: BinaryTag | int) -> Iterator[bytes]:
     (text-keyed) map keys are always strings and cannot carry tagged bytes, so
     only their values are walked.
     """
+    if isinstance(tag, bool):
+        msg = "tag must be a BinaryTag or int, got bool"
+        raise TypeError(msg)
     want = int(tag)
     if isinstance(value, dict):
         node = cast("dict[str, Any]", value)
-        sentinel = node.get(_SENTINEL_KEY)
-        if isinstance(sentinel, str):
+        sentinel = _is_cbor_sentinel(node)
+        if sentinel is not None:
             yield from _iter_sentinel(node, sentinel, want)
             return
         for child in node.values():
@@ -110,13 +136,12 @@ def _iter_sentinel(node: dict[str, Any], kind: str, want: int) -> Iterator[bytes
                 yield payload
         yield from iter_tagged_bytes(inner, want)
     elif kind == _SENTINEL_MAP:
-        entries = node.get("entries")
-        if isinstance(entries, list):
-            for entry in cast("list[Any]", entries):
-                if isinstance(entry, list) and len(cast("list[Any]", entry)) == _TAG_ENTRY_PAIR:
-                    key, val = cast("list[Any]", entry)
-                    yield from iter_tagged_bytes(key, want)
-                    yield from iter_tagged_bytes(val, want)
+        entries = cast("list[Any]", node["entries"])
+        for entry in entries:
+            if isinstance(entry, list) and len(cast("list[Any]", entry)) == _TAG_ENTRY_PAIR:
+                key, val = cast("list[Any]", entry)
+                yield from iter_tagged_bytes(key, want)
+                yield from iter_tagged_bytes(val, want)
     # ``bytes`` / ``int`` sentinels are leaves: a byte payload is only an
     # object key when it sits under a matching ``tag``, handled above.
 
